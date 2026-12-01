@@ -361,6 +361,7 @@ def subtract_background(
     frames: np.ndarray,
     background: np.ndarray,
     offset: int | None = None,
+    show_progress: bool = True,
 ) -> tuple[np.ndarray, int]:
     """
     Performs pixel-wise subtraction of a reference background frame from all
@@ -413,11 +414,18 @@ def subtract_background(
 
     out = np.empty(frames.shape, dtype=np.uint16)
 
+    # Throttle terminal updates to ~100 steps
+    update_step = max(1, frames.shape[0] // 100)
+    start_time = time.perf_counter()
+
     # Process frame-by-frame to keep peak memory overhead minimal
     for i in range(frames.shape[0]):
         diff = frames[i].astype(np.int32) - bg_i32 + applied_offset
         np.clip(diff, 0, 65535, out=diff)
         out[i] = diff.astype(np.uint16)
+        
+        if show_progress and ((i + 1) % update_step == 0 or (i + 1) == frames.shape[0]):
+            _print_progress(i + 1, frames.shape[0], start_time)
 
     return out, applied_offset
 
@@ -428,6 +436,7 @@ def divide_background(
     scale: float = 4095.0,
     offset: float = 0.0,
     zero_div_value: float = 0.0,
+    show_progress: bool = True,
 ) -> np.ndarray:
     """
     Performs pixel-wise division (flat-field / transmission normalization) of a
@@ -474,6 +483,10 @@ def divide_background(
     fallback_val = np.float32(zero_div_value * scale + offset)
 
     clipped_high = False
+    
+    # Throttle terminal updates to ~100 steps
+    update_step = max(1, frames.shape[0] // 100)
+    start_time = time.perf_counter()
 
     # Process frame-by-frame to keep peak memory overhead minimal
     for i in range(frames.shape[0]):
@@ -489,6 +502,10 @@ def divide_background(
         np.rint(transformed, out=transformed)
         np.clip(transformed, 0.0, 65535.0, out=transformed)
         out[i] = transformed.astype(np.uint16)
+        
+        if show_progress and ((i + 1) % update_step == 0 or (i + 1) == frames.shape[0]):
+            _print_progress(i + 1, frames.shape[0], start_time)
+
 
     if clipped_high:
         print(
@@ -663,7 +680,7 @@ if __name__ == "__main__":
         save_tiff_stack(bg_sub_stack, args.save_tiff, metadata)
         print(f"Saved 16-bit uncompressed TIFF stack to: {args.save_tiff}")
 
-    cprint("\nDone.",'yellow')
+    cprint("\nDone. Close any open windows to exit.",'yellow')
     
     # hold matplotlib windows
     plt.ioff()
