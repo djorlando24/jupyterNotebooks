@@ -194,22 +194,29 @@ def read_mraw_stack(
     mraw_path: str | Path,
     meta: dict,
     crop: tuple[int, int, int, int] | None = None,
-    max_frames: int = None,
+    max_frames: int | None = None,
     show_progress: bool = True,
+    start_frame: int = 0,
 ) -> np.ndarray:
     """
-    Reads the entire MRAW file into memory, optionally cropping each frame
-    to the bounding box (x0, y0, x1, y1) before storing it in the output stack.
+    Reads frames from an MRAW file into memory, optionally skipping initial frames,
+    capping at an end frame, and cropping each frame to (x0, y0, x1, y1).
 
     Args:
         mraw_path: Path to the .mraw binary file.
         meta: Metadata dictionary returned by parse_cihx().
         crop: Optional tuple (x0, y0, x1, y1) in pixel coordinates.
+        max_frames: Optional exclusive stop frame index. If less than the total
+            frames in the file, reading stops at this frame.
         show_progress: Whether to display a text progress bar in the terminal.
+        start_frame: Zero-based index of the first frame to load (default: 0).
 
     Returns:
         NumPy array of shape (N, H_crop, W_crop) or (N, H_crop, W_crop, 3).
     """
+    if start_frame < 0:
+        raise ValueError(f"start_frame must be non-negative, got {start_frame}.")
+
     width = meta["width"]
     height = meta["height"]
     color_bit = meta["color_bit"]
@@ -230,20 +237,34 @@ def read_mraw_stack(
     frame_bytes_len = (total_elements * bits_per_element) // 8
 
     file_size = Path(mraw_path).stat().st_size
-    num_frames = file_size // frame_bytes_len
-    
-    if max_frames is not None:
-        if (max_frames <= num_frames) and (max_frames>1):
-            print("Only loading the first %i frames of %i in file." % (max_frames,num_frames))
-            num_frames = max_frames
-    
-    if num_frames == 0:
+    total_frames = file_size // frame_bytes_len
+
+    if total_frames == 0:
         raise IOError("MRAW file is smaller than a single frame.")
 
-    if meta.get("total_frames") and meta["total_frames"] != num_frames:
+    if meta.get("total_frames") and meta["total_frames"] != total_frames:
         print(
             f"Warning: CIHX reports {meta['total_frames']} frames, "
-            f"but file size contains {num_frames} complete frames."
+            f"but file size contains {total_frames} complete frames."
+        )
+
+    end_frame = total_frames
+    if max_frames is not None:
+        if max_frames < 1:
+            raise ValueError(f"max_frames must be at least 1, got {max_frames}.")
+        if max_frames < total_frames:
+            end_frame = max_frames
+
+    if start_frame >= end_frame:
+        raise ValueError(
+            f"start_frame ({start_frame}) must be less than end frame ({end_frame})."
+        )
+
+    num_frames = end_frame - start_frame
+    if start_frame > 0 or end_frame < total_frames:
+        print(
+            f"Loading frames {start_frame} to {end_frame - 1} "
+            f"({num_frames} of {total_frames} frames in file)."
         )
 
     out_dtype = np.uint8 if bits_per_element == 8 else np.uint16
@@ -258,6 +279,9 @@ def read_mraw_stack(
     start_time = time.perf_counter()
 
     with open(mraw_path, "rb") as f:
+        if start_frame > 0:
+            f.seek(start_frame * frame_bytes_len)
+
         for i in range(num_frames):
             raw_frame = f.read(frame_bytes_len)
             frame = _decode_frame_bytes(raw_frame, meta)
@@ -541,6 +565,12 @@ if __name__ == "__main__":
         help="Optional crop bounding box in pixels: X0 Y0 X1 Y1",
     )
     parser.add_argument(
+        "--start-frame",
+        type=int,
+        default=0,
+        help="Start reading the MRAW file at a specific frame (default 0).",
+    )
+    parser.add_argument(
         "--nframes",
         type=int,
         default=None,
@@ -618,7 +648,7 @@ if __name__ == "__main__":
     print("Parsed Metadata:", metadata)
 
     crop_box = tuple(args.crop) if args.crop is not None else None
-    stack = read_mraw_stack(mraw_file, metadata, crop=crop_box, max_frames=args.nframes)
+    stack = read_mraw_stack(mraw_file, metadata, crop=crop_box, max_frames=args.nframes, start_frame=args.start_frame)
     print(
         f"\tLoaded Stack | Shape: {stack.shape} | Dtype: {stack.dtype} | "
         f"\tMemory: {stack.nbytes / 1e6:.2f} MB"
